@@ -25,24 +25,28 @@ object BitmapUtils {
     }
 
     /**
-     * Crop the face image from the ML Kit bounding box (including 15% safety padding) and resize it to 112x112 px.
+     * Khung VUÔNG quanh tâm mặt: cạnh = cạnh lớn nhất của box × (1 + 2·padding), dịch vào trong ảnh.
+     * Vuông để resize về 112x112 không làm méo mặt — box ML Kit có thể dọc (ACCURATE) hoặc gần vuông (FAST),
+     * nếu cắt theo đúng tỉ lệ box thì ảnh đăng ký và ảnh camera bị méo khác nhau → sim tụt.
+     */
+    fun squareFaceRect(box: Rect, imgW: Int, imgH: Int, padding: Float = 0.15f): Rect {
+        val side = (maxOf(box.width(), box.height()) * (1 + 2 * padding)).toInt()
+            .coerceAtMost(minOf(imgW, imgH))
+        val left = (box.centerX() - side / 2).coerceIn(0, imgW - side)
+        val top = (box.centerY() - side / 2).coerceIn(0, imgH - side)
+        return Rect(left, top, left + side, top + side)
+    }
+
+    /**
+     * Cắt mặt theo khung vuông [squareFaceRect] (15% padding) rồi resize về 112x112 px.
      * Ảnh nguồn KHÔNG bị recycle ở đây — người gọi tự quản lý.
      */
     fun cropFace(srcBitmap: Bitmap, boundingBox: Rect, targetSize: Int = 112): Bitmap? {
         return try {
-            val paddingWidth = (boundingBox.width() * 0.15f).toInt()
-            val paddingHeight = (boundingBox.height() * 0.15f).toInt()
+            val r = squareFaceRect(boundingBox, srcBitmap.width, srcBitmap.height)
+            if (r.width() <= 0 || r.height() <= 0) return null
 
-            val left = (boundingBox.left - paddingWidth).coerceAtLeast(0)
-            val top = (boundingBox.top - paddingHeight).coerceAtLeast(0)
-            val right = (boundingBox.right + paddingWidth).coerceAtMost(srcBitmap.width)
-            val bottom = (boundingBox.bottom + paddingHeight).coerceAtMost(srcBitmap.height)
-
-            val width = right - left
-            val height = bottom - top
-            if (width <= 0 || height <= 0) return null
-
-            val cropped = Bitmap.createBitmap(srcBitmap, left, top, width, height)
+            val cropped = Bitmap.createBitmap(srcBitmap, r.left, r.top, r.width(), r.height())
             val scaled = Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
             if (scaled !== cropped && cropped !== srcBitmap) cropped.recycle()
             scaled

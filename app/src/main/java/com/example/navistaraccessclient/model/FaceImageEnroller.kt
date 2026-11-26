@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Lấy vector khuôn mặt từ ảnh FaceImg (base64) mà server gửi trong push_biometric.
- * Dùng CÙNG pipeline với camera (ML Kit → crop +15% → 112x112 → MobileFaceNet)
+ * Dùng CÙNG pipeline với camera (ML Kit FAST → crop vuông +15% → 112x112 → MobileFaceNet)
  * để vector đăng ký so sánh được với vector lúc quẹt mặt.
  *
  * Ảnh chụp từ điện thoại thường có cờ xoay EXIF mà BitmapFactory KHÔNG tự áp dụng
@@ -50,10 +50,11 @@ class FaceImageEnroller(private val recognizer: FaceRecognizer) {
         val bitmap = if (exifDeg != 0) rotate(decoded, exifDeg).also { decoded.recycle() } else decoded
         Log.i(TAG, "FaceImg ${bytes.size / 1024} KB → ${bitmap.width}x${bitmap.height}, EXIF xoay $exifDeg°")
 
-        val detector = FaceDetection.getClient(OPTIONS)
+        val fast = FaceDetection.getClient(FAST_OPTIONS)
+        val accurate = FaceDetection.getClient(ACCURATE_OPTIONS)
         try {
             for (deg in TRY_ROTATIONS) {
-                val r = tryAt(detector, bitmap, deg)
+                val r = tryAt(fast, accurate, bitmap, deg)
                 if (r != null) return r
             }
             return Result.Fail("Không tìm thấy khuôn mặt trong ảnh (đã thử xoay 0/90/270/180°)")
@@ -61,24 +62,25 @@ class FaceImageEnroller(private val recognizer: FaceRecognizer) {
             Log.e(TAG, "Xử lý FaceImg lỗi", e)
             return Result.Fail("Lỗi xử lý ảnh: ${e.javaClass.simpleName}")
         } finally {
-            detector.close()
+            fast.close()
+            accurate.close()
             bitmap.recycle()
         }
     }
 
     /** Thử dò mặt ở 1 góc xoay (kèm 1 lần thêm viền). null = không thấy mặt ở góc này. */
-    private fun tryAt(detector: FaceDetector, base: Bitmap, deg: Int): Result? {
+    private fun tryAt(fast: FaceDetector, accurate: FaceDetector, base: Bitmap, deg: Int): Result? {
         val rotated = if (deg == 0) base else rotate(base, deg)
         var padded: Bitmap? = null
         try {
             var source = rotated
-            var faces = detect(detector, rotated)
+            var (faces, mode) = detectFastThenAccurate(fast, accurate, rotated)
             if (faces.isEmpty()) {
                 padded = withMargin(rotated)
                 source = padded
-                faces = detect(detector, padded)
+                detectFastThenAccurate(fast, accurate, padded).let { faces = it.first; mode = it.second }
             }
-            Log.i(TAG, "Xoay thêm $deg°: ${faces.size} mặt trên ảnh ${source.width}x${source.height}")
+            Log.i(TAG, "Xoay thêm $deg°: ${faces.size} mặt ($mode) trên ảnh ${source.width}x${source.height}")
             faces.forEach { Log.i(TAG, "  mặt ${it.boundingBox.toShortString()}") }
             if (faces.isEmpty()) return null
 
@@ -127,6 +129,16 @@ class FaceImageEnroller(private val recognizer: FaceRecognizer) {
         return area(inter).toFloat() / minOf(area(a), area(b))
     }
 
+    /**
+     * FAST trước: cùng chế độ với camera → khung mặt cùng kiểu (gần vuông, lông mày → cằm),
+     * vector đăng ký khớp với vector lúc quẹt mặt hơn. Không thấy mặt mới dùng ACCURATE.
+     */
+    private fun detectFastThenAccurate(fast: FaceDetector, accurate: FaceDetector, bmp: Bitmap): Pair<List<Face>, String> {
+        val f = detect(fast, bmp)
+        if (f.isNotEmpty()) return f to "FAST"
+        return detect(accurate, bmp) to "ACCURATE"
+    }
+
     private fun detect(detector: FaceDetector, bmp: Bitmap): List<Face> =
         Tasks.await(detector.process(InputImage.fromBitmap(bmp, 0)), 10, TimeUnit.SECONDS)
 
@@ -155,7 +167,6 @@ class FaceImageEnroller(private val recognizer: FaceRecognizer) {
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -175,8 +186,14 @@ class FaceImageEnroller(private val recognizer: FaceRecognizer) {
         const val MAX_SIDE = 800
         /** Góc xoay THÊM sau EXIF: 0 trước (ảnh đúng chiều), rồi 90/270 (ảnh dọc/ngang), cuối cùng 180 */
         val TRY_ROTATIONS = intArrayOf(0, 90, 270, 180)
-        val OPTIONS: FaceDetectorOptions = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE) // ảnh tĩnh → ưu tiên chính xác
+        /** Giống FaceAnalyzer (camera) để khung mặt cùng kiểu */
+        val FAST_OPTIONS: FaceDetectorOptions = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setMinFaceSize(0.1f)
+            .build()
+        /** Dự phòng khi FAST không thấy mặt (ảnh khó, mặt nhỏ) */
+        val ACCURATE_OPTIONS: FaceDetectorOptions = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
             .setMinFaceSize(0.1f)
             .build()
         /** Mặt phụ có chiều rộng < 40% mặt lớn nhất → bỏ qua */
