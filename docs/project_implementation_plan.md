@@ -9,14 +9,14 @@
 
 ## 🗺️ TỔNG QUAN LỘ TRÌNH CÁC GIAI ĐOẠN
 
-| Giai đoạn | Tên Giai Đoạn | Mục Tiêu Chính | Công Nghệ Cốt Lõi | Trạng Thái |
-| :---: | :--- | :--- | :--- | :---: |
+| Giai đoạn | Tên Giai Đoạn | Mục Tiêu Chính | Công Nghệ Cốt Lõi |    Trạng Thái     |
+| :---: | :--- | :--- | :--- |:-----------------:|
 | **Giai đoạn 0** | **Thiết kế Kiến trúc & Báo cáo Sơ bộ** | Chốt kiến trúc hệ thống, sơ đồ luồng dữ liệu, phân tích ràng buộc RAM < 1GB | Mermaid, Markdown, MVVM Architecture | ✅ **Hoàn thành** |
 | **Giai đoạn 1** | **CameraX & Nhận diện Khuôn mặt Cơ bản** | Luồng camera real-time, phát hiện mặt bằng ML Kit, vẽ Bounding Box bù tỷ lệ màn hình | CameraX, ML Kit Face Detection, Compose Canvas | ✅ **Hoàn thành** |
 | **Giai đoạn 2** | **Xác thực Khuôn mặt Offline 1:1 (AI Edge)** | Crop mặt 112x112, trích xuất vector đặc trưng bằng TFLite, so khớp Cosine, Guiding UI, Throttling chống ANR | TensorFlow Lite, MobileFaceNet, Interface-driven, Compose | ✅ **Hoàn thành** |
-| **Giai đoạn 3** | **Tích hợp Giao tiếp IoT qua MQTT** | Kết nối Broker nội bộ Lab, publish AccessLog JSON, nhận lệnh phản hồi điều khiển cửa | Eclipse Paho MQTT, Coroutines, JSON Serialization | ⏳ **Sẵn sàng triển khai** |
-| **Giai đoạn 4** | **Tối ưu Hiệu năng, Bộ nhớ & Chống Chịu Lỗi** | Giữ RAM < 150MB, FPS ổn định, hàng đợi log offline khi mất Wi-Fi, chạy bền bỉ 24/7 | Android Profiler, Room / Cache Queue, Coroutines | 📅 **Kế hoạch** |
-| **Giai đoạn 5** | **Hoàn thiện Kiosk UI, Đóng gói & Báo cáo** | Màn hình Kiosk toàn màn hình, đóng gói APK Release, nghiệm thu thực tế tại cửa Lab | ProGuard / R8, Kiosk Mode, Final Report | 📅 **Kế hoạch** |
+| **Giai đoạn 3** | **Tích hợp Giao tiếp IoT qua MQTT** | Kết nối Broker nội bộ Lab, publish AccessLog JSON, nhận lệnh phản hồi điều khiển cửa | Eclipse Paho MQTT, Coroutines, JSON Serialization | ✅ **Hoàn thành** |
+| **Giai đoạn 4** | **Tối ưu Hiệu năng, Bộ nhớ & Chống Chịu Lỗi** | Giữ RAM < 150MB, FPS ổn định, hàng đợi log offline khi mất Wi-Fi, chạy bền bỉ 24/7 | Android Profiler, Room / Cache Queue, Coroutines |  📅 **Kế hoạch**  |
+| **Giai đoạn 5** | **Hoàn thiện Kiosk UI, Đóng gói & Báo cáo** | Màn hình Kiosk toàn màn hình, đóng gói APK Release, nghiệm thu thực tế tại cửa Lab | ProGuard / R8, Kiosk Mode, Final Report |  📅 **Kế hoạch**  |
 
 ---
 
@@ -179,12 +179,12 @@ graph LR
 
 ## 📊 BẢNG TIÊU CHÍ NGHIỆM THU (ACCEPTANCE CRITERIA)
 
-| Tiêu chí | Yêu cầu Kỹ thuật | Phương pháp Kiểm chứng | Trạng thái |
-| :--- | :--- | :--- | :---: |
+| Tiêu chí | Yêu cầu Kỹ thuật | Phương pháp Kiểm chứng |                                                     Trạng thái                                                     |
+| :--- | :--- | :--- |:------------------------------------------------------------------------------------------------------------------:|
 | **Giới hạn RAM** | Bộ nhớ sử dụng $\le 150\text{MB}$, không leak | `adb shell dumpsys meminfo` (TOTAL PSS) | ✅ Đạt: 104.5MB lúc khởi động → 108.5MB sau 5 phút (AVD Pixel 4 API 29). ⏳ Cần đo thêm ≥ 30 phút / qua đêm ở GĐ 4 |
-| **Tốc độ Nhận diện** | Độ trễ suy luận AI $\le 100\text{ms}$ | Logcat tag `TFLiteFaceRecognizer` đo hàm `verify()` | ✅ Đạt: 17–28ms (TB ~20ms) trên giả lập |
-| **Độ chính xác** | Phân biệt người quen và người lạ chính xác | Thử nghiệm với người đã đăng ký và người chưa đăng ký | ✅ Đạt: người đã đăng ký sim 0.94–0.96 (ngưỡng 0.70); người lạ bị từ chối; ≥ 2 người cảnh báo đúng |
-| **Trải nghiệm UI** | Khung Oval nằm ngang chuẩn tỉ lệ, không đơ/ANR | Test nhập tên bàn phím ảo trên giả lập + webcam | ✅ Đạt: hết ANR khi gõ tên; camera 640x480 (Preview = Analysis) |
-| **Lưu người dùng** | Người đã đăng ký còn nguyên sau khi tắt/mở app | Đăng ký → force-stop → mở lại → nhận diện | ⏳ Cần chạy lại kiểm thử sau bản sửa 07/11 |
-| **Kết nối IoT** | Publish thành công bản tin JSON khi có người vào | MQTT Explorer kiểm tra topic trên Broker | ⏳ Chờ GĐ 3 |
-| **Độ ổn định Kiosk** | Chạy bền bỉ liên tục không bị dừng đột ngột | Cắm máy chạy thử nghiệm qua đêm | ⏳ Chờ GĐ 4 |
+| **Tốc độ Nhận diện** | Độ trễ suy luận AI $\le 100\text{ms}$ | Logcat tag `TFLiteFaceRecognizer` đo hàm `verify()` |                                      ✅ Đạt: 17–28ms (TB ~20ms) trên giả lập                                       |
+| **Độ chính xác** | Phân biệt người quen và người lạ chính xác | Thử nghiệm với người đã đăng ký và người chưa đăng ký |         ✅ Đạt: người đã đăng ký sim 0.94–0.96 (ngưỡng 0.70); người lạ bị từ chối; ≥ 2 người cảnh báo đúng         |
+| **Trải nghiệm UI** | Khung Oval nằm ngang chuẩn tỉ lệ, không đơ/ANR | Test nhập tên bàn phím ảo trên giả lập + webcam |                          ✅ Đạt: hết ANR khi gõ tên; camera 640x480 (Preview = Analysis)                           |
+| **Lưu người dùng** | Người đã đăng ký còn nguyên sau khi tắt/mở app | Đăng ký → force-stop → mở lại → nhận diện |                                                          ✅ Đạt                                                          |
+| **Kết nối IoT** | Publish thành công bản tin JSON khi có người vào | MQTT Explorer kiểm tra topic trên Broker |                                            ✅ Đã xác nhận trên api-acs                                             |
+| **Độ ổn định Kiosk** | Chạy bền bỉ liên tục không bị dừng đột ngột | Cắm máy chạy thử nghiệm qua đêm |                                                    ⏳ Chờ GĐ 4                                                     |
