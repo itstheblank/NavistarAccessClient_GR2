@@ -68,6 +68,8 @@ class TFLiteFaceRecognizer(
         val users = store?.loadAll() ?: return 0
         users.forEach { u ->
             if (u.embedding.size == embeddingDim) registeredUsers[u.id] = u
+            // Người từ server chưa có mặt (chỉ có template của Lab) → vẫn giữ để còn BioId / lịch / ACK
+            else if (u.embedding.isEmpty() && u.bioId != null) registeredUsers[u.id] = u
             else Log.w(TAG, "Bỏ qua ${u.id}: vector ${u.embedding.size} chiều ≠ $embeddingDim (đổi model?)")
         }
         Log.i(TAG, "Đã nạp ${registeredUsers.size} người dùng từ bộ nhớ")
@@ -109,7 +111,9 @@ class TFLiteFaceRecognizer(
     }
 
     override fun verify(faceBitmap: Bitmap): FaceAuthResult {
-        if (registeredUsers.isEmpty()) {
+        // Chỉ so với người có vector đúng số chiều (người từ server chưa gán mặt thì bỏ qua)
+        val candidates = registeredUsers.values.filter { it.embedding.size == embeddingDim }
+        if (candidates.isEmpty()) {
             return FaceAuthResult(
                 status = AuthStatus.FAILED,
                 message = "Hệ thống chưa có người dùng nào được đăng ký!"
@@ -121,7 +125,7 @@ class TFLiteFaceRecognizer(
         var bestMatch: RegisteredUser? = null
         var maxSimilarity = -1f
 
-        for (user in registeredUsers.values) {
+        for (user in candidates) {
             val sim = calculateCosineSimilarity(currentEmbedding, user.embedding)
             if (sim > maxSimilarity) {
                 maxSimilarity = sim
@@ -177,6 +181,7 @@ class TFLiteFaceRecognizer(
         var dot = 0f
         var norm1 = 0f
         var norm2 = 0f
+        if (v1.size != v2.size) return 0f
         for (i in v1.indices) {
             dot += v1[i] * v2[i]
             norm1 += v1[i] * v1[i]

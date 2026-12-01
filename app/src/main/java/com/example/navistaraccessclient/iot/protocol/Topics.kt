@@ -23,10 +23,14 @@ object Topics {
     const val QOS_COMMAND_RESP = 2
     const val QOS_SETTING_CHANGED = 1
     const val QOS_DEVICE_RECEIVED_BIO = 2
+    const val QOS_DEVICE_SYNC_BIO = 2
     const val QOS_SUBSCRIBE = 2
 
     /** 1 filter duy nhất để nhận mọi bản tin của server cho thiết bị này */
     fun serverFilter(mac: String) = "iot/server/+/$mac"
+
+    /** Từng topic cụ thể server gửi xuống (để subscribe riêng, hiện rõ trên EMQX) */
+    fun serverTopics(mac: String): List<String> = ServerType.entries.map { "iot/server/${it.wire}/$mac" }
 
     /** Các loại bản tin server gửi xuống (phần <type> trong topic) */
     enum class ServerType(val wire: String) {

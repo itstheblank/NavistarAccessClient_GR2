@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# D? li?u sinh tr?c l?y t? thi?t b? - không commit
+registered_faces*.json
+.idea/.name

@@ -296,11 +296,33 @@ fun SettingsDialog(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "• ${user.name} (${user.id})",
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "• ${user.name} (${user.id})", fontSize = 14.sp)
+                                if (user.bioId != null) {
+                                    val tpl = user.templates?.total ?: 0
+                                    Text(
+                                        text = (if (user.hasLocalFace) "Đã có mặt" else "Chưa có mặt cho app") +
+                                               " · template server: $tpl",
+                                        fontSize = 12.sp,
+                                        color = if (user.hasLocalFace) Color.Gray else Color(0xFFE65100)
+                                    )
+                                }
+                            }
+                            // Người từ server chưa có vector → gán mặt đang đứng trước camera
+                            if (user.bioId != null && !user.hasLocalFace) {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.enrollCurrentFaceFor(user.id) { ok ->
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "Đã gán mặt cho ${user.name}" else "Chưa có ảnh khuôn mặt, hãy đứng trước camera rồi thử lại",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    enabled = viewModel.hasFaceCandidate && !viewModel.isRegistering
+                                ) { Text("Gán mặt") }
+                            }
                             IconButton(onClick = { viewModel.removeUser(user.id) }) {
                                 Icon(
                                     imageVector = Icons.Default.Delete,

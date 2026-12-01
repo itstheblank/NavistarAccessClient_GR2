@@ -83,9 +83,10 @@ data class TimeRange(val start: LocalTime, val end: LocalTime)
 data class DaySchedule(val day: LocalDate, val ranges: List<TimeRange>)
 
 /**
- * 5.3 push_biometric — mới ĐỌC được, CHƯA áp dụng.
- * Template (FaceTemps) là định dạng của SDK khuôn mặt của Lab → chờ có SDK mới lưu/so khớp được.
- * Phần lịch truy cập thì dùng được ngay (xem AccessSchedule).
+ * 5.3 push_biometric.
+ * Server (GVHD 01/12/2026) lưu sinh trắc dạng TEMPLATE base64 trong FaceTemps / IrFaceTemps /
+ * BkFaceTemps / BkIrFaceTemps (Bk* = "BK engine templates", rỗng nếu server chưa trích).
+ * FaceImg / FingerImg / IrisImg thường null → bình thường, vẫn lưu người + ACK.
  */
 data class PushBiometric(
     val cmdType: String,                // NEW_BIO | DELETE_BIO
@@ -96,14 +97,30 @@ data class PushBiometric(
     val schedule: AccessSchedule,
     val faceTemps: List<String>,
     val irFaceTemps: List<String>,
+    val bkFaceTemps: List<String> = emptyList(),
+    val bkIrFaceTemps: List<String> = emptyList(),
+    val fingerTemps: List<String> = emptyList(),
+    val irisTemps: List<String> = emptyList(),
     val isNoTemplate: Boolean,
     val faceImg: String?,
     val syncEnded: Boolean,
     val isCheckIn: Boolean
 ) {
+    /** Có ít nhất 1 template khuôn mặt từ server */
+    val hasFaceTemplate: Boolean
+        get() = faceTemps.isNotEmpty() || irFaceTemps.isNotEmpty() || bkFaceTemps.isNotEmpty() || bkIrFaceTemps.isNotEmpty()
+
     companion object {
         private fun strings(a: JSONArray?): List<String> =
-            if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotEmpty() }
+            if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotEmpty() && it != "null" }
+
+        /** Chấp nhận cả mảng ["..."] lẫn 1 chuỗi "..." hoặc null (server có thể gửi khác tài liệu) */
+        private fun templates(o: JSONObject, key: String): List<String> {
+            if (!o.has(key) || o.isNull(key)) return emptyList()
+            o.optJSONArray(key)?.let { return strings(it) }
+            val single = o.optString(key, "")
+            return if (single.isBlank() || single == "null") emptyList() else listOf(single)
+        }
 
         private fun time(s: String?): LocalTime? = try { if (s.isNullOrBlank()) null else LocalTime.parse(s) } catch (e: Exception) { null }
         private fun date(s: String?): LocalDate? = try { if (s.isNullOrBlank()) null else LocalDate.parse(s.take(10)) } catch (e: Exception) { null }
@@ -139,8 +156,12 @@ data class PushBiometric(
                     activeDays = o.optString("ActiveDays", ""),
                     lstTimes = days
                 ),
-                faceTemps = strings(o.optJSONArray("FaceTemps")),
-                irFaceTemps = strings(o.optJSONArray("IrFaceTemps")),
+                faceTemps = templates(o, "FaceTemps"),
+                irFaceTemps = templates(o, "IrFaceTemps"),
+                bkFaceTemps = templates(o, "BkFaceTemps"),
+                bkIrFaceTemps = templates(o, "BkIrFaceTemps"),
+                fingerTemps = templates(o, "FingerTemps"),
+                irisTemps = templates(o, "IrisTemps"),
                 isNoTemplate = o.optBoolean("IsNoTemplate", false),
                 faceImg = o.optStringOrNull("FaceImg")?.takeIf { it.isNotEmpty() },
                 syncEnded = o.optBoolean("SyncEnded", false),

@@ -134,16 +134,39 @@ class MqttV5Connection(
             }
 
             // 3) SUBSCRIBE (bắt buộc sau mỗi lần kết nối)
-            try {
-                val sub: IMqttToken = c.subscribe(Topics.serverFilter(cfg.macAddress), Topics.QOS_SUBSCRIBE)
+            //    Subscribe TỪNG topic cụ thể (push_config, command, push_biometric, ...) để trên EMQX
+            //    thấy rõ từng subscription. Nếu ACL từ chối topic cụ thể → quay về filter wildcard.
+            val explicit = Topics.serverTopics(cfg.macAddress)
+            val explicitOk = try {
+                val sub: IMqttToken = c.subscribe(explicit.toTypedArray(), IntArray(explicit.size) { Topics.QOS_SUBSCRIBE })
                 sub.waitForCompletion(10_000)
                 val codes = sub.reasonCodes
                 if (codes != null && codes.any { it >= 0x80 }) {
                     // 0x87 = Not authorized → ACL từ chối (sai MAC trong topic?)
-                    Log.e(TAG, "Subscribe bị từ chối, reason codes=${codes.joinToString()}")
+                    Log.e(TAG, "Subscribe từng topic bị từ chối, reason codes=${codes.joinToString()} → dùng wildcard")
+                    false
+                } else {
+                    Log.i(TAG, "Đã subscribe ${explicit.size} topic: ${explicit.joinToString()}")
+                    true
                 }
             } catch (e: MqttException) {
-                Log.e(TAG, "Subscribe lỗi", e)
+                Log.e(TAG, "Subscribe từng topic lỗi → dùng wildcard", e); false
+            }
+            val wildcard = Topics.serverFilter(cfg.macAddress)
+            try {
+                if (explicitOk) {
+                    // Phiên lưu (clean start = false) có thể còn wildcard cũ → bỏ đi để không nhận trùng bản tin
+                    c.unsubscribe(wildcard).waitForCompletion(10_000)
+                } else {
+                    val sub: IMqttToken = c.subscribe(wildcard, Topics.QOS_SUBSCRIBE)
+                    sub.waitForCompletion(10_000)
+                    val codes = sub.reasonCodes
+                    if (codes != null && codes.any { it >= 0x80 }) {
+                        Log.e(TAG, "Subscribe bị từ chối, reason codes=${codes.joinToString()}")
+                    } else Log.i(TAG, "Đã subscribe $wildcard")
+                }
+            } catch (e: MqttException) {
+                Log.e(TAG, if (explicitOk) "Unsubscribe wildcard lỗi (bỏ qua)" else "Subscribe lỗi", e)
             }
 
             backoff = RECONNECT_DELAY_MS

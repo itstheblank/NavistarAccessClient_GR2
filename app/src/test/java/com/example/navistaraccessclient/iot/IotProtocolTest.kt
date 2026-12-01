@@ -161,4 +161,27 @@ class IotProtocolTest {
         assertTrue(b.syncEnded)
         assertTrue(b.faceTemps.isEmpty())
     }
+
+    @Test fun pushBiometric_templatesOnly_bkFields_nullImages() {
+        // Dạng server thật gửi (GVHD 01/12/2026): chỉ có template, ảnh null
+        val b = PushBiometric.parse("""{
+          "CmdType":"NEW_BIO","BioId":5199,"DoorId":3,"FullName":"Test",
+          "FaceTemps":["AAAA"],"IrFaceTemps":[],"BkFaceTemps":["AACAPw=="],"BkIrFaceTemps":null,
+          "IsNoTemplate":false,"FaceImg":null,"FingerImg":null,"IrisImg":null
+        }""")
+        assertNull(b.faceImg)
+        assertEquals(listOf("AACAPw=="), b.bkFaceTemps)
+        assertTrue(b.bkIrFaceTemps.isEmpty())
+        assertTrue(b.hasFaceTemplate)
+    }
+
+    @Test fun pushBiometric_templateAsSingleString() {
+        val b = PushBiometric.parse("""{"CmdType":"NEW_BIO","BioId":1,"BkFaceTemps":"AACAPw=="}""")
+        assertEquals(listOf("AACAPw=="), b.bkFaceTemps)
+    }
+
+    @Test fun templateProbe_float32() {
+        // "AACAPw==" = 0x3F800000 LE = 1.0f
+        assertEquals("4B, float32LE×1, L2=1.000", TemplateProbe.describe("AACAPw=="))
+    }
 }

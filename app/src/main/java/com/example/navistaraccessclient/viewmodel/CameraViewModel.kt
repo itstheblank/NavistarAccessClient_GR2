@@ -2,6 +2,7 @@ package com.example.navistaraccessclient.viewmodel
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.camera.core.ImageProxy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +17,7 @@ import com.example.navistaraccessclient.iot.DeviceState
 import com.example.navistaraccessclient.iot.protocol.DoorStatus
 import com.example.navistaraccessclient.iot.protocol.AccessSchedule
 import com.example.navistaraccessclient.iot.protocol.PushBiometric
+import com.example.navistaraccessclient.iot.protocol.TemplateProbe
 import com.example.navistaraccessclient.model.*
 import com.example.navistaraccessclient.utils.BitmapUtils
 import com.example.navistaraccessclient.utils.OverlayGeometry
@@ -43,6 +45,8 @@ data class FaceFrame(
  *    và báo kết quả nhận diện qua AccessEventGate → DeviceAgent.reportAccess().
  */
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
+
+    private companion object { const val TAG = "CameraViewModel" }
 
     // Người dùng đã đăng ký được lưu xuống file (FaceStore) → mở lại app vẫn còn
     private val recognizer = TFLiteFaceRecognizer(application, store = FaceStore(application))
@@ -137,6 +141,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         deviceAgent.biometricHandler = { bio -> applyBiometric(bio) }
+        deviceAgent.bioIdsProvider = { recognizer.getRegisteredUsers().mapNotNull { it.bioId } }
         deviceAgent.start()
     }
 
@@ -291,6 +296,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** [GĐ3] Áp dụng push_biometric. null = thành công (DeviceAgent sẽ ACK), khác null = lý do lỗi. */
+    /**
+     * Áp dụng push_biometric (GVHD 01/12/2026):
+     *  - Server lưu sinh trắc dạng template base64 (FaceTemps, IrFaceTemps, BkFaceTemps, BkIrFaceTemps)
+     *    → LƯU NGUYÊN các template này cùng BioId / IdNumber / FullName / LstTimes, rồi ACK.
+     *  - FaceImg null là bình thường → vẫn ACK. Nếu CÓ FaceImg thì trích thêm vector MobileFaceNet
+     *    để app nhận diện được ngay.
+     *  - Template của Lab chưa so khớp được với vector của app (khác model) → người chưa có vector
+     *    được đánh dấu "chưa có mặt"; có thể gán mặt tại máy trong Cài đặt.
+     * Trả null = thành công (ACK), khác null = lý do lỗi (không ACK).
+     */
     private suspend fun applyBiometric(bio: PushBiometric): String? = withContext(Dispatchers.Default) {
         val id = RegisteredUser.serverId(bio.bioId)
         val error: String? = when (bio.cmdType) {
@@ -299,33 +314,82 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
             "NEW_BIO" -> {
-                val img = bio.faceImg
-                if (img == null) {
-                    "Thiếu FaceImg"
-                } else {
+                Log.i(TAG, "NEW_BIO BioId=${bio.bioId} " + listOf(
+                    TemplateProbe.summary("FaceTemps", bio.faceTemps),
+                    TemplateProbe.summary("IrFaceTemps", bio.irFaceTemps),
+                    TemplateProbe.summary("BkFaceTemps", bio.bkFaceTemps),
+                    TemplateProbe.summary("BkIrFaceTemps", bio.bkIrFaceTemps)
+                ).joinToString(" ") + " IsNoTemplate=${bio.isNoTemplate} FaceImg=${if (bio.faceImg == null) "null" else "có"}")
+
+                val existing = recognizer.getRegisteredUsers().firstOrNull { it.id == id }
+                var embedding: FloatArray = existing?.embedding ?: FloatArray(0)
+                var fail: String? = null
+                bio.faceImg?.let { img ->
                     when (val r = enroller.extract(img)) {
-                        is FaceImageEnroller.Result.Fail -> r.reason
-                        is FaceImageEnroller.Result.Ok -> {
-                            recognizer.upsertUser(
-                                RegisteredUser(
-                                    id = id,
-                                    name = bio.fullName ?: "BioId ${bio.bioId}",
-                                    embedding = r.embedding,
-                                    bioId = bio.bioId,
-                                    idNumber = bio.idNumber,
-                                    lstTimes = bio.schedule.lstTimes
-                                )
-                            )
-                            null
+                        is FaceImageEnroller.Result.Ok -> embedding = r.embedding
+                        is FaceImageEnroller.Result.Fail -> {
+                            // Ảnh lỗi: chỉ từ chối khi server bắt máy tự trích (IsNoTemplate) và không có template nào
+                            if (bio.isNoTemplate && !bio.hasFaceTemplate) fail = "FaceImg: ${r.reason}"
+                            else Log.w(TAG, "BioId=${bio.bioId}: FaceImg lỗi (${r.reason}) → bỏ ảnh, vẫn lưu template")
                         }
                     }
                 }
+                if (fail == null) {
+                    recognizer.upsertUser(
+                        RegisteredUser(
+                            id = id,
+                            name = bio.fullName ?: "BioId ${bio.bioId}",
+                            embedding = embedding,
+                            bioId = bio.bioId,
+                            idNumber = bio.idNumber,
+                            lstTimes = bio.schedule.lstTimes,
+                            templates = ServerTemplates(
+                                faceTemps = bio.faceTemps,
+                                irFaceTemps = bio.irFaceTemps,
+                                bkFaceTemps = bio.bkFaceTemps,
+                                bkIrFaceTemps = bio.bkIrFaceTemps
+                            )
+                        )
+                    )
+                }
+                fail
             }
             else -> "CmdType lạ: ${bio.cmdType}"
         }
         val users = recognizer.getRegisteredUsers()
         withContext(Dispatchers.Main) { registeredUsers = users }
         error
+    }
+
+    /**
+     * Gán khuôn mặt đang đứng trước camera cho 1 người đã có (vd người từ server chưa có mặt).
+     * Giữ nguyên BioId / lịch / template của server, chỉ thay vector.
+     */
+    fun enrollCurrentFaceFor(userId: String, onDone: (Boolean) -> Unit) {
+        val crop = synchronized(candidateLock) {
+            lastFaceCrop?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val user = registeredUsers.firstOrNull { it.id == userId }
+        if (crop == null || user == null) {
+            crop?.recycle(); onDone(false); return
+        }
+        isRegistering = true
+        viewModelScope.launch(Dispatchers.Default) {
+            val ok = try {
+                recognizer.upsertUser(user.copy(embedding = recognizer.extractEmbedding(crop)))
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Gán mặt cho $userId lỗi", e); false
+            } finally {
+                crop.recycle()
+            }
+            val users = recognizer.getRegisteredUsers()
+            withContext(Dispatchers.Main) {
+                isRegistering = false
+                registeredUsers = users
+                onDone(ok)
+            }
+        }
     }
 
     // ---------------- [GĐ3] Cấu hình thiết bị ----------------

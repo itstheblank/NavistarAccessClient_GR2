@@ -188,7 +188,7 @@ data class CommandRespMsg(val macAddress: String, val cmdId: Long, val deviceTim
         .toString()
 }
 
-/** 4.5 iot/devices/device_sync_bio · QoS 2 (chưa dùng — chờ SDK khuôn mặt của Lab) */
+/** 4.5 iot/devices/device_sync_bio · QoS 2 · gửi định kỳ danh sách MỌI BioId đang lưu */
 data class DeviceSyncBioMsg(val macAddress: String, val doorId: Long?, val bioIds: List<Long>) {
     fun toJson(): String = JSONObject()
         .put("MacAddress", macAddress)
@@ -197,7 +197,7 @@ data class DeviceSyncBioMsg(val macAddress: String, val doorId: Long?, val bioId
         .toString()
 }
 
-/** 4.6 iot/devices/device_received_bio · QoS 2 (chưa dùng) */
+/** 4.6 iot/devices/device_received_bio · QoS 2 · ACK cho mỗi push_biometric */
 data class DeviceReceivedBioMsg(
     val macAddress: String, val bioId: Long, val doorId: Long?, val cmdType: String, val deviceTime: String
 ) {

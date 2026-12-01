@@ -16,6 +16,7 @@ import com.example.navistaraccessclient.iot.protocol.PushConfig
 import com.example.navistaraccessclient.iot.protocol.ServerCommand
 import com.example.navistaraccessclient.iot.protocol.Topics
 import com.example.navistaraccessclient.iot.protocol.DeviceReceivedBioMsg
+import com.example.navistaraccessclient.iot.protocol.DeviceSyncBioMsg
 import com.example.navistaraccessclient.model.AuthStatus
 import com.example.navistaraccessclient.model.FaceAuthResult
 import kotlinx.coroutines.CoroutineScope
@@ -42,8 +43,9 @@ data class AccessDecision(val granted: Boolean, val message: String?, val sentOn
  *  command: 5 lệnh + command_resp, bỏ lệnh quá hạn, chống xử lý trùng CmdId
  *  doorstatus khi cửa (mô phỏng) đổi trạng thái
  *  access cho mỗi lượt quẹt mặt, lưu offline + gửi lại IsResend
- *  ⏸ push_biometric / device_sync_bio / device_received_bio: CHỜ SDK (chỉ đọc + ghi log, KHÔNG ack,
- *     vì ack nghĩa là báo server "đã lưu xong" trong khi app chưa lưu được template)
+ *  push_biometric → lưu người + template (FaceTemps/IrFaceTemps/BkFaceTemps/BkIrFaceTemps) → device_received_bio
+ *     (FaceImg null là bình thường — GVHD 01/12/2026)
+ *  device_sync_bio mỗi ~30 s khi KHÔNG đang đồng bộ (mục 6 tài liệu), fallback 2 phút
  *  ⏸ push_required_door / notify_access_depend / update_apk / setting_changed: chờ chốt phạm vi
  *
  * Mọi xử lý trạng thái chạy tuần tự trên 1 luồng riêng ([worker]) → không cần khoá.
@@ -53,6 +55,9 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
     companion object {
         private const val TAG = "DeviceAgent"
         private const val HEALTHCHECK_INTERVAL_MS = 30_000L
+        private const val SYNC_BIO_INTERVAL_MS = 30_000L
+        /** Mục 6.5: không nhận push_biometric ~2 phút khi đang sync → coi như mất SyncEnded */
+        private const val SYNC_FALLBACK_MS = 120_000L
     }
 
     private val worker: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -83,6 +88,13 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
      */
     var biometricHandler: (suspend (PushBiometric) -> String?)? = null
 
+    /** Danh sách TẤT CẢ BioId đang lưu trên máy (cho device_sync_bio). ViewModel gán. */
+    var bioIdsProvider: (() -> List<Long>)? = null
+
+    // Trạng thái đồng bộ sinh trắc (chỉ đọc/ghi trên [worker])
+    private var syncing = false
+    private var lastBioMsgAt = 0L
+
     private val connection = MqttV5Connection(
         scope = scope,
         onMessage = { topic, payload -> scope.launch(worker) { handleServerMessage(topic, payload) } },
@@ -100,6 +112,17 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
             while (true) {
                 delay(HEALTHCHECK_INTERVAL_MS)
                 if (connection.isConnected) publishHealthcheck()
+            }
+        }
+        // device_sync_bio định kỳ (mục 6): chỉ gửi khi KHÔNG đang trong vòng đồng bộ
+        scope.launch(worker) {
+            while (true) {
+                delay(SYNC_BIO_INTERVAL_MS)
+                if (syncing && System.currentTimeMillis() - lastBioMsgAt > SYNC_FALLBACK_MS) {
+                    syncing = false
+                    bioEvent("Không nhận push_biometric > 2 phút → coi như mất SyncEnded, gửi lại device_sync_bio")
+                }
+                if (!syncing && connection.isConnected) publishSyncBio()
             }
         }
         // Cửa đổi trạng thái → doorstatus (bỏ giá trị đầu tiên lúc khởi tạo)
@@ -124,6 +147,8 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
 
     private fun onConnectedWork() {
         publishHealthcheck()
+        syncing = false // kết nối mới → xin đồng bộ lại từ đầu
+        publishSyncBio()
         val n = offlineQueue.drain { msg -> connection.publish(Topics.ACCESS, msg.toJson(), Topics.QOS_ACCESS) }
         if (n > 0) event("Đã gửi lại $n lượt ra vào lưu lúc offline")
     }
@@ -142,6 +167,13 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
             bioAuthType = s.bioAuthType
         )
         connection.publish(Topics.HEALTHCHECK, msg.toJson(), Topics.QOS_HEALTHCHECK)
+    }
+
+    private fun publishSyncBio() {
+        val ids = try { bioIdsProvider?.invoke() } catch (e: Exception) { null } ?: return
+        val msg = DeviceSyncBioMsg(mac, _state.value.doorId, ids)
+        val ok = connection.publish(Topics.DEVICE_SYNC_BIO, msg.toJson(), Topics.QOS_DEVICE_SYNC_BIO)
+        Log.d(TAG, "device_sync_bio ${ids.size} BioId → ${if (ok) "đã gửi" else "offline"}")
     }
 
     private fun publishOrLog(topic: String, json: String, qos: Int) {
@@ -169,11 +201,15 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
     }
 
     private suspend fun handlePushBiometric(bio: PushBiometric) {
+        // Mục 6.2: nhận bản tin đầu tiên → đang đồng bộ, ngừng gửi device_sync_bio
+        syncing = true
+        lastBioMsgAt = System.currentTimeMillis()
         if (bio.doorId != null && bio.doorId != _state.value.doorId) {
             setState(_state.value.copy(doorId = bio.doorId))
         }
         val handler = biometricHandler
         val error = if (handler == null) "App chưa sẵn sàng" else handler(bio)
+        if (bio.syncEnded) syncing = false // mục 6.4: hết vòng → lần sau lại gửi device_sync_bio
         if (error != null) {
             // KHÔNG ACK → server coi như chưa giao tới thiết bị (an toàn hơn ACK sai)
             bioEvent("push_biometric ${bio.cmdType} BioId=${bio.bioId} LỖI: $error → không ACK")
@@ -181,7 +217,10 @@ class DeviceAgent(private val context: Context, private val scope: CoroutineScop
         }
         val ack = DeviceReceivedBioMsg(mac, bio.bioId, bio.doorId ?: _state.value.doorId, bio.cmdType, IotTime.isoUtc())
         val sent = connection.publish(Topics.DEVICE_RECEIVED_BIO, ack.toJson(), Topics.QOS_DEVICE_RECEIVED_BIO)
-        bioEvent("push_biometric ${bio.cmdType} BioId=${bio.bioId} ${bio.fullName ?: ""} → đã lưu, ACK ${if (sent) "đã gửi" else "LỖI (offline)"}")
+        val tpl = if (bio.cmdType == "NEW_BIO")
+            " tpl=${bio.faceTemps.size}/${bio.irFaceTemps.size}/${bio.bkFaceTemps.size}/${bio.bkIrFaceTemps.size}" else ""
+        bioEvent("push_biometric ${bio.cmdType} BioId=${bio.bioId} ${bio.fullName ?: ""}$tpl" +
+                 "${if (bio.syncEnded) " [SyncEnded]" else ""} → đã lưu, ACK ${if (sent) "đã gửi" else "LỖI (offline)"}")
     }
 
     private fun applyPushConfig(cfg: PushConfig) {
